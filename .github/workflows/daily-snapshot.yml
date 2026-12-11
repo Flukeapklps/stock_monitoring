@@ -32,7 +32,7 @@ jobs:
     timeout-minutes: 20
     environment:
       name: github-pages
-      url: ${{ steps.deploy.outputs.page_url }}
+      url: ${{ steps.deploy.outputs.page_url || steps.deploy_retry.outputs.page_url }}
     steps:
       - uses: actions/checkout@v4
 
@@ -60,10 +60,29 @@ jobs:
           key: snapshot-state-${{ github.run_id }}
           restore-keys: snapshot-state-
 
+      # The live site is used unless the cached state is newer. The cache can be newer when the
+      # last run sent LINE but its Pages deploy failed; letting the stale site win then made the
+      # next run send the same session's LINE message a second time.
       - name: Fetch previous snapshot from the live site
         if: steps.pages.outcome == 'success'
         run: |
-          if curl -fsS "${{ steps.pages.outputs.base_url }}/data/latest.json" -o prev.tmp; then mv prev.tmp previous.json; else echo "no published snapshot yet"; fi
+          if ! curl -fsS "${{ steps.pages.outputs.base_url }}/data/latest.json" -o live.json; then echo "no published snapshot yet"; exit 0; fi
+          python - <<'PY'
+          import json, pathlib
+          def load(path):
+              try:
+                  return json.loads(pathlib.Path(path).read_text())
+              except Exception:
+                  return None
+          def key(d):
+              return (d.get("session") or "", d.get("line_sent_session") or "")
+          live, cached = load("live.json"), load("previous.json")
+          if live and (not cached or key(live) >= key(cached)):
+              pathlib.Path("previous.json").write_text(json.dumps(live))
+              print("using live site snapshot", key(live))
+          else:
+              print("keeping cached state, newer than the live site:", key(cached) if cached else None)
+          PY
 
       - name: Build snapshot and notify
         working-directory: backend
@@ -97,8 +116,22 @@ jobs:
           path: site
           name: github-pages-${{ github.run_attempt }}
 
+      # deploy-pages looks the artifact up within a second of the upload, and GitHub's artifact
+      # list sometimes has not caught up yet ("No artifacts named github-pages-1 were found").
+      # Wait and try once more before failing the run.
       - id: deploy
         if: steps.pages.outcome == 'success'
+        continue-on-error: true
+        uses: actions/deploy-pages@v4
+        with:
+          artifact_name: github-pages-${{ github.run_attempt }}
+
+      - name: Wait before retrying the Pages deploy
+        if: steps.deploy.outcome == 'failure'
+        run: sleep 30
+
+      - id: deploy_retry
+        if: steps.deploy.outcome == 'failure'
         uses: actions/deploy-pages@v4
         with:
           artifact_name: github-pages-${{ github.run_attempt }}

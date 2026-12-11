@@ -33,6 +33,8 @@ is sent once per session; holidays are skipped; symbols with stale or invalid da
 - `Branch "…" is not allowed to deploy to github-pages`: Settings → Environments → github-pages → Deployment
   branches: allow your default branch (or the branch you run from).
 - Scheduled runs only start from the **default branch**.
+- `No artifacts named "github-pages-1" were found`: GitHub's artifact list sometimes lags a second behind the
+  upload. The workflow waits 30 seconds and deploys once more; if both attempts fail, re-run the job.
 
 ## Cost and limits
 
